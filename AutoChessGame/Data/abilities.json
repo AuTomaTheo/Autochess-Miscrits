@@ -1,0 +1,52 @@
+[
+  {
+    "id": "ability_burn",
+    "name": "Burn",
+    "type": "Damage",
+    "target": "enemy",
+    "value": 80,
+    "durationSeconds": 0,
+    "radius": 0,
+    "description": "Deals magic damage to target."
+  },
+  {
+    "id": "ability_frost_bite",
+    "name": "Frost Bite",
+    "type": "Debuff",
+    "target": "enemy",
+    "value": 30,
+    "durationSeconds": 3.0,
+    "radius": 0,
+    "description": "Slows attack speed of target."
+  },
+  {
+    "id": "ability_armor_up",
+    "name": "Armor Up",
+    "type": "Buff",
+    "target": "self",
+    "value": 20,
+    "durationSeconds": 4.0,
+    "radius": 0,
+    "description": "Increases own defense for a duration."
+  },
+  {
+    "id": "ability_chain_lightning",
+    "name": "Chain Lightning",
+    "type": "AOE",
+    "target": "enemy",
+    "value": 40,
+    "durationSeconds": 0,
+    "radius": 3.0,
+    "description": "Deals damage to target and nearby enemies."
+  },
+  {
+    "id": "ability_curse",
+    "name": "Curse",
+    "type": "Debuff",
+    "target": "enemy",
+    "value": 15,
+    "durationSeconds": 5.0,
+    "radius": 0,
+    "description": "Reduces target defense."
+  }
+]

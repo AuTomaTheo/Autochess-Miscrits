@@ -1,0 +1,34 @@
+[
+  {
+    "id": "trait_fire",
+    "name": "Fire",
+    "key": "element",
+    "value": "Fire",
+    "thresholds": [3, 6],
+    "effects": [
+      { "attackPercent": 10 },
+      { "attackPercent": 25, "burnDamage": 20 }
+    ]
+  },
+  {
+    "id": "trait_beast",
+    "name": "Beast",
+    "key": "species",
+    "value": "Beast",
+    "thresholds": [2, 4],
+    "effects": [
+      { "healthFlat": 200 },
+      { "healthFlat": 400, "attackPercent": 10 }
+    ]
+  },
+  {
+    "id": "trait_water",
+    "name": "Water",
+    "key": "element",
+    "value": "Water",
+    "thresholds": [2],
+    "effects": [
+      { "defenseFlat": 15 }
+    ]
+  }
+]
