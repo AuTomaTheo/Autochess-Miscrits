@@ -52,7 +52,7 @@ public static class CreatureInfoUI
         if (inst != null)
         {
             var d = inst.Data;
-            ImGui.Text(d.Name + " (on board)");
+            ImGui.Text(inst.Data.GetDisplayName(inst.StarLevel) + " (on board)");
             ImGui.Separator();
             ImGui.Text($"HP: {inst.CurrentHp} / {inst.EffectiveMaxHp}");
             ImGui.Text($"Attack: {inst.EffectiveAttack}");
@@ -68,7 +68,7 @@ public static class CreatureInfoUI
             }
             if (gameManager != null && inst.BoardCol >= 0 && gameManager.Phase == GamePhase.Shop)
             {
-                int refund = ShopSystem.SellRefund(inst.Data);
+                int refund = ShopSystem.SellRefund(inst.Data, inst.StarLevel);
                 if (ImGui.Button($"Sell (+{refund}g)"))
                 {
                     gameManager.SellFromBoard(inst.InstanceId);
@@ -78,17 +78,25 @@ public static class CreatureInfoUI
         }
         else if (benchCreature != null)
         {
-            ImGui.Text(benchCreature.Name + " (on stand)");
+            int benchStar = 1;
+            if (gameManager != null && SelectedBenchIndex.HasValue)
+            {
+                var s = gameManager.Shop.GetBenchSlot(SelectedBenchIndex.Value);
+                if (s != null) benchStar = s.StarLevel;
+            }
+            float starMult = benchStar switch { 1 => 1f, 2 => 1.8f, 3 => 2.5f, _ => 1f };
+            int effHp = (int)(benchCreature.Health * starMult);
+            int effAtk = (int)(benchCreature.Attack * starMult);
+            int effDef = (int)(benchCreature.Defense * starMult);
+            ImGui.Text($"{benchCreature.GetDisplayName(benchStar)} {benchStar}★ (on stand)");
             ImGui.Separator();
-            ImGui.Text($"HP: {benchCreature.Health}");
-            ImGui.Text($"Attack: {benchCreature.Attack}");
-            ImGui.Text($"Defense: {benchCreature.Defense}");
+            ImGui.Text($"HP: {effHp}  Attack: {effAtk}  Defense: {effDef}");
             ImGui.Text($"Element: {benchCreature.Element}  Species: {benchCreature.Species}");
             ImGui.Spacing();
             ImGui.TextWrapped(gameManager?.Phase == GamePhase.Shop ? "Drag this unit onto the board to place it." : "Place/remove/sell only in shop phase.");
             if (gameManager != null && gameManager.Phase == GamePhase.Shop && SelectedBenchIndex.HasValue)
             {
-                int refund = ShopSystem.SellRefund(benchCreature);
+                int refund = ShopSystem.SellRefund(benchCreature, benchStar);
                 if (ImGui.Button($"Sell (+{refund}g)"))
                 {
                     gameManager.SellFromBench(SelectedBenchIndex.Value);

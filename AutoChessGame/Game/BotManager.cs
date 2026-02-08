@@ -16,10 +16,14 @@ public class BotManager
     private string? _matchId;
     private int _currentRound = 1;
     private readonly object _pendingLock = new object();
-    private List<(BotPlayer bot, List<(string creatureId, int col, int row)>? units)>? _pendingBotCombats;
+    private List<(BotPlayer bot, List<(string creatureId, int starLevel, int col, int row)>? units)>? _pendingBotCombats;
     private int _pendingCombatRound;
+    /// <summary>True when pending combats are PvE (each bot vs 3 mobs); no pairings.</summary>
+    private bool _pendingIsPvE;
     /// <summary>Snapshot of pairings when combat started, so we can resolve opponent for bot result submission after match state advances to next round.</summary>
     private List<MatchPairing> _pairingsSnapshot = new();
+
+    private static bool IsRoundPvE(int round) => round <= 3 || (round > 3 && (round - 3) % 7 == 0);
 
     public IReadOnlyList<BotPlayer> Bots => _bots;
 
@@ -90,22 +94,27 @@ public class BotManager
     private async Task SubmitBotCombatResultAsync(BotPlayer bot, bool won, int damageTaken, int winnerUnitsRemaining)
     {
         if (_syncService == null || _matchId == null) return;
-        int round = bot.GameManager.Progression.Round; // round that just ended
-        // Use snapshot: after we advance match to next round, _matchState.Pairings only has new round (empty), so we'd get null. Snapshot was taken when combat started.
+        int round = bot.GameManager.Progression.Round;
         var pairing = _pairingsSnapshot.FirstOrDefault(p => p.Player1Id == bot.PlayerId || p.Player2Id == bot.PlayerId);
+
         if (pairing == null)
         {
-            Engine.DebugLogger.Log($"SubmitBotCombatResult: no pairing in snapshot for bot {bot.PlayerId} round {round}");
+            // PvE round: no opponent, apply result to this bot only (HP, streaks, economy)
+            Engine.BattleLog.Add(round, $"[R{round}] {bot.BotName} vs PvE mobs -> {(won ? "win" : "loss")}");
+            await _syncService.ApplyCombatResultToPlayer(bot.PlayerId, won, damageTaken);
+            await _syncService.UpdatePlayerEconomyForPlayer(bot.PlayerId, bot.GameManager.Progression.Gold, bot.GameManager.Progression.PlayerLevel, bot.GameManager.Progression.Exp);
+            OnPvECombatCompleted?.Invoke(round, bot.PlayerId);
+            Engine.DebugLogger.Log($"Bot {bot.BotName} PvE result: won={won}, HP damage={damageTaken}");
             return;
         }
+
         var opponentId = pairing.Player1Id == bot.PlayerId ? pairing.Player2Id : pairing.Player1Id;
         var opponentName = GetPlayerDisplayName(this, opponentId);
         var winnerName = won ? (bot.BotName ?? "Bot") : opponentName;
         Engine.BattleLog.Add(round, $"[R{round}] {bot.BotName} vs {opponentName} -> {winnerName} wins");
-        // Await all DB updates so HP/streaks are committed before we signal pairing completed and UI refreshes match state.
         await _syncService.SubmitCombatResultForPlayer(_matchId, bot.PlayerId, opponentId, round, won, damageTaken, winnerUnitsRemaining);
         await _syncService.ApplyCombatResultToPlayer(bot.PlayerId, won, damageTaken);
-        int opponentDamage = won ? winnerUnitsRemaining : 0; // loser takes damage = winner's surviving units
+        int opponentDamage = won ? winnerUnitsRemaining : 0;
         await _syncService.ApplyCombatResultToPlayer(opponentId, !won, opponentDamage);
         await _syncService.UpdatePlayerEconomyForPlayer(bot.PlayerId, bot.GameManager.Progression.Gold, bot.GameManager.Progression.PlayerLevel, bot.GameManager.Progression.Exp);
         OnBotPairingCompleted?.Invoke(round, bot.PlayerId, opponentId);
@@ -114,56 +123,71 @@ public class BotManager
 
     /// <summary>Invoked when a bot-vs-bot pairing has a result (so Window can wait for all 4 before advancing to shop). Args: round, player1Id, player2Id.</summary>
     public Action<int, string, string>? OnBotPairingCompleted { get; set; }
+    /// <summary>Invoked when a bot finishes PvE combat (round, playerId). Window waits for all 8 players before advancing to shop.</summary>
+    public Action<int, string>? OnPvECombatCompleted { get; set; }
 
     /// <summary>Start combat for all bots vs their paired opponents (load opponent board from DB). Call when shop timer expires; apply results on main thread via ApplyPendingBotCombats().</summary>
     /// <param name="pairingsOverride">If set, use these pairings instead of _matchState.Pairings (avoids refetch race).</param>
     public async Task StartCombatForAllBotsAsync(int round, IReadOnlyList<MatchPairing>? pairingsOverride = null)
     {
         if (_syncService == null || _matchState == null) return;
-        // Use pairings we just created (from Window) so we don't rely on refetch; else fall back to match state.
-        _pairingsSnapshot = pairingsOverride != null && pairingsOverride.Count > 0
-            ? new List<MatchPairing>(pairingsOverride)
-            : new List<MatchPairing>(_matchState.Pairings);
-        Engine.DebugLogger.Log($"StartCombatForAllBotsAsync: using {(pairingsOverride != null && pairingsOverride.Count > 0 ? "override" : "match state")} pairings, count={_pairingsSnapshot.Count}");
-        var list = new List<(BotPlayer bot, List<(string creatureId, int col, int row)>? units)>();
-        string? currentPlayerId = _matchState.CurrentPlayerId;
-        // One combat per pairing: iterate pairings, not bots. Skip pairing that contains human. For each bot-vs-bot pairing add exactly one bot.
-        foreach (var pairing in _pairingsSnapshot.Where(p => p.Round == round))
+        var list = new List<(BotPlayer bot, List<(string creatureId, int starLevel, int col, int row)>? units)>();
+        _pendingIsPvE = false;
+
+        if (IsRoundPvE(round) && (pairingsOverride == null || pairingsOverride.Count == 0))
         {
-            var p1 = pairing.Player1Id;
-            var p2 = pairing.Player2Id;
-            if (string.IsNullOrEmpty(p1) || string.IsNullOrEmpty(p2)) continue;
-            if (p1 == currentPlayerId || p2 == currentPlayerId)
-            {
-                Engine.DebugLogger.Log($"Pairing {p1} vs {p2}: skip (human combat will apply)");
-                continue;
-            }
-            // Pick one bot to run the combat (single source of truth for this pairing)
-            var runningBot = GetBotByPlayerId(p1);
-            var opponentId = p2;
-            if (runningBot == null)
-            {
-                runningBot = GetBotByPlayerId(p2);
-                opponentId = p1;
-            }
-            if (runningBot == null || runningBot.GameManager.Phase != GamePhase.Shop) continue;
-            try
-            {
-                var board = await _syncService.LoadOpponentBoardState(opponentId, round);
-                list.Add((runningBot, board ?? new List<(string, int, int)>()));
-            }
-            catch (Exception ex)
-            {
-                Engine.DebugLogger.Log($"Bot {runningBot.BotName} load opponent failed: {ex.Message}");
-                list.Add((runningBot, null));
-            }
+            _pairingsSnapshot = new List<MatchPairing>();
+            _pendingIsPvE = true;
+            // Include every bot so none are skipped due to Phase timing; ApplyPendingBotCombats still only starts combat for bots in Shop
+            foreach (var bot in _bots)
+                list.Add((bot, null));
+            Engine.DebugLogger.Log($"StartCombatForAllBotsAsync: PvE round {round}, {list.Count} bots will fight mobs");
         }
+        else
+        {
+            _pendingIsPvE = false;
+            _pairingsSnapshot = pairingsOverride != null && pairingsOverride.Count > 0
+                ? new List<MatchPairing>(pairingsOverride)
+                : new List<MatchPairing>(_matchState.Pairings);
+            Engine.DebugLogger.Log($"StartCombatForAllBotsAsync: using {(pairingsOverride != null && pairingsOverride.Count > 0 ? "override" : "match state")} pairings, count={_pairingsSnapshot.Count}");
+            string? currentPlayerId = _matchState.CurrentPlayerId;
+            foreach (var pairing in _pairingsSnapshot.Where(p => p.Round == round))
+            {
+                var p1 = pairing.Player1Id;
+                var p2 = pairing.Player2Id;
+                if (string.IsNullOrEmpty(p1) || string.IsNullOrEmpty(p2)) continue;
+                if (p1 == currentPlayerId || p2 == currentPlayerId)
+                {
+                    Engine.DebugLogger.Log($"Pairing {p1} vs {p2}: skip (human combat will apply)");
+                    continue;
+                }
+                var runningBot = GetBotByPlayerId(p1);
+                var opponentId = p2;
+                if (runningBot == null)
+                {
+                    runningBot = GetBotByPlayerId(p2);
+                    opponentId = p1;
+                }
+                if (runningBot == null || runningBot.GameManager.Phase != GamePhase.Shop) continue;
+                try
+                {
+                    var board = await _syncService.LoadOpponentBoardState(opponentId, round);
+                    list.Add((runningBot, board ?? new List<(string, int, int, int)>()));
+                }
+                catch (Exception ex)
+                {
+                    Engine.DebugLogger.Log($"Bot {runningBot.BotName} load opponent failed: {ex.Message}");
+                    list.Add((runningBot, null));
+                }
+            }
+            Engine.DebugLogger.Log($"Prepared {list.Count} bot combats vs paired opponents");
+        }
+
         lock (_pendingLock)
         {
             _pendingCombatRound = round;
             _pendingBotCombats = list;
         }
-        Engine.DebugLogger.Log($"Prepared {list.Count} bot combats vs paired opponents");
     }
 
     private static string? GetOpponentFromPairings(IReadOnlyList<MatchPairing> pairings, string playerId, int round)
@@ -181,21 +205,29 @@ public class BotManager
         return p != null ? (p.IsBot ? (p.BotName ?? "Bot") : "Player") : "?";
     }
 
-    /// <summary>Apply pending bot combats on main thread (spawn opponent boards and start combat). Call each frame until no pending.</summary>
+    /// <summary>Apply pending bot combats on main thread (spawn opponent boards or PvE mobs and start combat). Call each frame until no pending.</summary>
     public void ApplyPendingBotCombats()
     {
-        List<(BotPlayer bot, List<(string creatureId, int col, int row)>? units)>? list;
+        List<(BotPlayer bot, List<(string creatureId, int starLevel, int col, int row)>? units)>? list;
         int round;
+        bool isPvE;
         lock (_pendingLock)
         {
             list = _pendingBotCombats;
             round = _pendingCombatRound;
+            isPvE = _pendingIsPvE;
             _pendingBotCombats = null;
         }
         if (list == null) return;
         foreach (var (bot, units) in list)
         {
-            if (bot.GameManager.Phase == GamePhase.Shop)
+            if (bot.GameManager.Phase != GamePhase.Shop) continue;
+            if (isPvE)
+            {
+                Engine.BattleLog.Add(round, $"[R{round}] {bot.BotName ?? "Bot"} vs PvE mobs - Started");
+                bot.GameManager.PreparePvECombat();
+            }
+            else
             {
                 var pairing = _pairingsSnapshot.FirstOrDefault(p => p.Player1Id == bot.PlayerId || p.Player2Id == bot.PlayerId);
                 var opponentId = pairing != null ? (pairing.Player1Id == bot.PlayerId ? pairing.Player2Id : pairing.Player1Id) : null;

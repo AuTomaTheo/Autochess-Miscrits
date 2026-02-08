@@ -114,11 +114,12 @@ public class MatchSyncService
 
         try
         {
-            // Serialize board state
+            // Serialize board state (include star level for opponent spawn)
             var boardState = gameManager.Creatures.GetAlive(0)
                 .Select(u => new
                 {
                     creatureId = u.Data.Id,
+                    starLevel = u.StarLevel,
                     col = u.BoardCol,
                     row = u.BoardRow,
                     instanceId = u.InstanceId
@@ -134,8 +135,9 @@ public class MatchSyncService
                 })
                 .ToList();
 
-            var bench = gameManager.Shop.Bench
-                .Select(c => new { creatureId = c.Id })
+            var bench = gameManager.Shop.BenchTiles
+                .Where(t => t.slot != null)
+                .Select(t => new { creatureId = t.slot!.CreatureId, starLevel = t.slot.StarLevel })
                 .ToList();
 
             var state = new MatchPlayerStateRecord
@@ -174,12 +176,12 @@ public class MatchSyncService
         try
         {
             var boardState = gameManager.Creatures.GetAlive(0)
-                .Select(u => new { creatureId = u.Data.Id, col = u.BoardCol, row = u.BoardRow, instanceId = u.InstanceId })
+                .Select(u => new { creatureId = u.Data.Id, starLevel = u.StarLevel, col = u.BoardCol, row = u.BoardRow, instanceId = u.InstanceId })
                 .ToList();
             var shopSlots = gameManager.Shop.Slots
                 .Select(s => new { creatureId = s.Creature?.Id, cost = s.Cost })
                 .ToList();
-            var bench = gameManager.Shop.Bench.Select(c => new { creatureId = c.Id }).ToList();
+            var bench = gameManager.Shop.BenchTiles.Where(t => t.slot != null).Select(t => new { creatureId = t.slot!.CreatureId, starLevel = t.slot.StarLevel }).ToList();
 
             var state = new MatchPlayerStateRecord
             {
@@ -315,9 +317,9 @@ public class MatchSyncService
     }
 
     /// <summary>
-    /// Load opponent's board state from Supabase for combat.
+    /// Load opponent's board state from Supabase for combat (creatureId, starLevel, col, row).
     /// </summary>
-    public async Task<List<(string creatureId, int col, int row)>?> LoadOpponentBoardState(string opponentPlayerId, int round)
+    public async Task<List<(string creatureId, int starLevel, int col, int row)>?> LoadOpponentBoardState(string opponentPlayerId, int round)
     {
         if (_currentMatchId == null) return null;
 
@@ -333,16 +335,15 @@ public class MatchSyncService
             if (state == null || state.BoardState.ValueKind == System.Text.Json.JsonValueKind.Null)
             {
                 DebugLogger.Log($"No board state found for opponent {opponentPlayerId} in round {round}");
-                return new List<(string, int, int)>();
+                return new List<(string, int, int, int)>();
             }
 
-            // Deserialize board state
             var boardState = System.Text.Json.JsonSerializer.Deserialize<List<BoardStateEntry>>(state.BoardState.GetRawText());
-            if (boardState == null) return new List<(string, int, int)>();
+            if (boardState == null) return new List<(string, int, int, int)>();
 
             var result = boardState
                 .Where(b => b.creatureId != null)
-                .Select(b => (b.creatureId!, b.col, b.row))
+                .Select(b => (b.creatureId!, b.starLevel, b.col, b.row))
                 .ToList();
 
             DebugLogger.Log($"Loaded {result.Count} opponent units from board state");
@@ -351,7 +352,7 @@ public class MatchSyncService
         catch (Exception ex)
         {
             DebugLogger.Log($"Error loading opponent board state: {ex.Message}");
-            return new List<(string, int, int)>();
+            return new List<(string, int, int, int)>();
         }
     }
 
@@ -456,6 +457,7 @@ public class MatchSyncService
     private class BoardStateEntry
     {
         public string? creatureId { get; set; }
+        public int starLevel { get; set; } = 1;
         public int col { get; set; }
         public int row { get; set; }
     }

@@ -9,69 +9,18 @@
     "health": 550,
     "attack": 45,
     "defense": 25,
-    "attackSpeed": 1.0,
+    "attackSpeed": 1,
     "abilityId": "ability_burn",
     "modelPath": "fire_salamander2.glb",
-    "animationSet": "default"
+    "animationSet": "default",
+    "evolutions": [
+      { "starLevel": 1, "name": "Flue", "modelPath": "fire_salamander2.glb" },
+      { "starLevel": 2, "name": "Chimney", "modelPath": "Chimney1.glb" },
+      { "starLevel": 3, "name": "Firebrawl", "modelPath": "Firebrawl.glb" }
+    ]
   },
-  {
-    "id": "creature_ice_wolf",
-    "name": "Ice Wolf",
-    "element": "Water",
-    "species": "Beast",
-    "rarity": 1,
-    "starLevel": 1,
-    "health": 500,
-    "attack": 50,
-    "defense": 20,
-    "attackSpeed": 1.2,
-    "abilityId": "ability_frost_bite",
-    "modelPath": "placeholder",
-    "animationSet": "default"
-  },
-  {
-    "id": "creature_stone_guardian",
-    "name": "Stone Guardian",
-    "element": "Earth",
-    "species": "Construct",
-    "rarity": 2,
-    "starLevel": 1,
-    "health": 800,
-    "attack": 35,
-    "defense": 50,
-    "attackSpeed": 0.8,
-    "abilityId": "ability_armor_up",
-    "modelPath": "placeholder",
-    "animationSet": "default"
-  },
-  {
-    "id": "creature_storm_crow",
-    "name": "Storm Crow",
-    "element": "Air",
-    "species": "Beast",
-    "rarity": 2,
-    "starLevel": 1,
-    "health": 400,
-    "attack": 55,
-    "defense": 15,
-    "attackSpeed": 1.4,
-    "abilityId": "ability_chain_lightning",
-    "modelPath": "placeholder",
-    "animationSet": "default"
-  },
-  {
-    "id": "creature_shadow_imp",
-    "name": "Shadow Imp",
-    "element": "Dark",
-    "species": "Demon",
-    "rarity": 1,
-    "starLevel": 1,
-    "health": 350,
-    "attack": 60,
-    "defense": 10,
-    "attackSpeed": 1.3,
-    "abilityId": "ability_curse",
-    "modelPath": "placeholder",
-    "animationSet": "default"
-  }
+  {"id":"creature_ice_wolf","name":"Ice Wolf","element":"Water","species":"Beast","rarity":1,"starLevel":1,"health":500,"attack":50,"defense":20,"attackSpeed":1.2,"abilityId":"ability_frost_bite","modelPath":"placeholder","animationSet":"default"},
+  {"id":"creature_stone_guardian","name":"Stone Guardian","element":"Earth","species":"Construct","rarity":2,"starLevel":1,"health":800,"attack":35,"defense":50,"attackSpeed":0.8,"abilityId":"ability_armor_up","modelPath":"placeholder","animationSet":"default"},
+  {"id":"creature_storm_crow","name":"Storm Crow","element":"Air","species":"Beast","rarity":2,"starLevel":1,"health":400,"attack":55,"defense":15,"attackSpeed":1.4,"abilityId":"ability_chain_lightning","modelPath":"placeholder","animationSet":"default"},
+  {"id":"creature_shadow_imp","name":"Shadow Imp","element":"Dark","species":"Demon","rarity":1,"starLevel":1,"health":350,"attack":60,"defense":10,"attackSpeed":1.3,"abilityId":"ability_curse","modelPath":"placeholder","animationSet":"default"}
 ]

@@ -32,8 +32,33 @@ public class CreatureSystem
         var (creatures, abilities, _) = GameDataLoader.LoadAll();
         _creatureData.Clear();
         _creatureData.AddRange(creatures);
+        RegisterPvECreeps();
         _abilityData.Clear();
         _abilityData.AddRange(abilities);
+    }
+
+    /// <summary>PvE-only units: Creep 1/2/3 (150 HP, low atk/def). Not offered in shop.</summary>
+    private void RegisterPvECreeps()
+    {
+        foreach (var (id, name) in new[] { ("creep_1", "Creep 1"), ("creep_2", "Creep 2"), ("creep_3", "Creep 3") })
+        {
+            _creatureData.Add(new Creature
+            {
+                Id = id,
+                Name = name,
+                Element = "Neutral",
+                Species = "Creep",
+                Rarity = 0,
+                StarLevel = 1,
+                Health = 150,
+                Attack = 8,
+                Defense = 5,
+                AttackSpeed = 1f,
+                AbilityId = "",
+                ModelPath = "placeholder",
+                AnimationSet = "default"
+            });
+        }
     }
 
     /// <summary>Get creature definition by id.</summary>
@@ -48,33 +73,39 @@ public class CreatureSystem
         return _abilityData.FirstOrDefault(a => a.Id == id);
     }
 
-    /// <summary>Spawn a creature on the board at the given tile. Returns the instance or null.</summary>
+    /// <summary>Spawn a creature on the board (1★ by default). Use overload with starLevel for player units.</summary>
+    public CreatureInstance? SpawnOnBoard(string creatureId, int col, int row, int team) => SpawnOnBoard(creatureId, 1, col, row, team);
+
+    /// <summary>Spawn a creature on the board at the given tile. Star level 1–3 scales stats. Returns the instance or null.</summary>
     /// <remarks>Creates both CreatureInstance (logic) and SceneObject (visual). They MUST always have the same Position.</remarks>
-    public CreatureInstance? SpawnOnBoard(string creatureId, int col, int row, int team)
+    public CreatureInstance? SpawnOnBoard(string creatureId, int starLevel, int col, int row, int team)
     {
         var data = GetCreatureById(creatureId);
         if (data == null || !_board.IsValidPlacement(col, row, true)) return null;
+        if (starLevel < 1) starLevel = 1;
+        if (starLevel > 3) starLevel = 3;
 
         int id = _nextInstanceId++;
-        Vector3 worldPos = BoardSystem.GetTileWorldPosition(col, row);
+        Vector3 worldPos = BoardSystem.GetUnitWorldPosition(col, row);
         var instance = new CreatureInstance
         {
             InstanceId = id,
             Data = data,
+            StarLevel = starLevel,
             Team = team,
-            CurrentHp = data.Health,
-            Position = worldPos, // Source of truth position
+            Position = worldPos,
             BoardCol = col,
             BoardRow = row,
             State = CreatureState.Idle
         };
+        instance.CurrentHp = instance.EffectiveMaxHp;
         _instances.Add(instance);
         _board.PlaceCreature(col, row, id);
 
-        // Create SceneObject with EXACT same position - model is attached to unit
+        // Create SceneObject with EXACT same position - model is attached to unit (use evolution model if defined)
         var sceneObj = new SceneObject
         {
-            MeshId = data.ModelPath,
+            MeshId = data.GetModelPath(starLevel),
             Position = worldPos, // MUST match instance.Position exactly
             Scale = new Vector3(1f, 1f, 1f),
             Color = TeamColor(team)
@@ -114,7 +145,7 @@ public class CreatureSystem
                 {
                     // Bright highlight color (cyan-tinted)
                     obj.Color = new Vector3(0.9f, 1f, 1f);
-                    DebugLogger.Log($"SyncSceneObjects: Highlighting instanceId={inst.InstanceId} ({inst.Data.Name}) at pos=({inst.Position.X:F2},{inst.Position.Y:F2},{inst.Position.Z:F2}), selectedInstanceId={selectedInstanceId}");
+                    DebugLogger.Log($"SyncSceneObjects: Highlighting instanceId={inst.InstanceId} ({inst.Data.GetDisplayName(inst.StarLevel)}) at pos=({inst.Position.X:F2},{inst.Position.Y:F2},{inst.Position.Z:F2}), selectedInstanceId={selectedInstanceId}");
                 }
                 else
                 {
@@ -158,19 +189,21 @@ public class CreatureSystem
         return _instances.FirstOrDefault(i => i.IsAlive && i.Team == 0 && i.BoardCol == col && i.BoardRow == row);
     }
 
-    /// <summary>Remove unit from board and scene, remove from instances; returns its Creature data (for bench or sell refund). Only for team 0.</summary>
-    public Creature? RemoveFromBoardReturnCreature(int instanceId)
+    /// <summary>Remove unit from board and scene; returns (Creature data, star level) for bench or sell. Only for team 0.</summary>
+    public (Creature? Data, int StarLevel) RemoveFromBoardReturnCreature(int instanceId)
     {
         var inst = _instances.FirstOrDefault(i => i.InstanceId == instanceId && i.Team == 0);
-        if (inst == null) return null;
+        if (inst == null) return (null, 1);
         if (inst.BoardCol >= 0 && inst.BoardRow >= 0)
             _board.RemoveCreature(inst.BoardCol, inst.BoardRow);
         inst.BoardCol = -1;
         inst.BoardRow = -1;
         if (_instanceToSceneObject.Remove(inst.InstanceId, out var obj))
             _scene.Remove(obj);
+        var data = inst.Data;
+        var starLevel = inst.StarLevel;
         _instances.Remove(inst);
-        return inst.Data;
+        return (data, starLevel);
     }
 
     /// <summary>Move a board unit to another tile. If target is empty, move; if occupied (by same team), swap positions.</summary>
@@ -187,7 +220,7 @@ public class CreatureSystem
             _board.PlaceCreature(toCol, toRow, instanceId);
             inst.BoardCol = toCol;
             inst.BoardRow = toRow;
-            inst.Position = BoardSystem.GetTileWorldPosition(toCol, toRow);
+            inst.Position = BoardSystem.GetUnitWorldPosition(toCol, toRow);
             return true;
         }
         _board.RemoveCreature(fromCol, fromRow);
@@ -196,10 +229,10 @@ public class CreatureSystem
         _board.PlaceCreature(fromCol, fromRow, other.InstanceId);
         inst.BoardCol = toCol;
         inst.BoardRow = toRow;
-        inst.Position = BoardSystem.GetTileWorldPosition(toCol, toRow);
+        inst.Position = BoardSystem.GetUnitWorldPosition(toCol, toRow);
         other.BoardCol = fromCol;
         other.BoardRow = fromRow;
-        other.Position = BoardSystem.GetTileWorldPosition(fromCol, fromRow);
+        other.Position = BoardSystem.GetUnitWorldPosition(fromCol, fromRow);
         return true;
     }
 

@@ -44,12 +44,22 @@ public class BoardSystem
                 };
     }
 
+    /// <summary>Vertical offset for unit placement so models sit on the tile (GLB origin often above base). Negative = lower.</summary>
+    public const float UnitYOffset = -0.5f;
+
     /// <summary>World position for a tile (center of tile, Y=0). Grid centered on X; Z increases toward frontline.</summary>
     public static Vector3 GetTileWorldPosition(int col, int row)
     {
         float x = (col - (Cols - 1) * 0.5f) * TileSize;
         float z = row * TileSize;
         return new Vector3(x, 0f, z);
+    }
+
+    /// <summary>World position for placing a unit on a tile (same XZ as tile, Y offset so model is centered on tile).</summary>
+    public static Vector3 GetUnitWorldPosition(int col, int row)
+    {
+        var p = GetTileWorldPosition(col, row);
+        return new Vector3(p.X, p.Y + UnitYOffset, p.Z);
     }
 
     public BoardTile GetTile(int col, int row)

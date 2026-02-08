@@ -33,8 +33,8 @@ public static class ShopUI
             }
             else
             {
-                // PvE - no sync needed
-                shop.Refresh(progression);
+                // PvE - no sync needed; exclude 3★ from shop
+                shop.Refresh(progression, gameManager?.GetCreatureIdsAt3Star());
             }
         }
         // Hide "Start Combat" button for PvP matches (combat auto-starts when timer expires)
@@ -55,10 +55,10 @@ public static class ShopUI
                 ImGui.Text("(empty)");
             else
             {
-                ImGui.Text(slot.Creature!.Name);
+                ImGui.Text(slot.Creature!.GetDisplayName(1));
                 ImGui.Text($"{slot.Cost}g");
-                bool canPurchase = progression.Gold >= slot.Cost && shop.Bench.Count < ShopSystem.MaxBenchSize;
-                if (!canPurchase && shop.Bench.Count >= ShopSystem.MaxBenchSize)
+                bool canPurchase = progression.Gold >= slot.Cost && shop.BenchUnitCount < ShopSystem.MaxBenchSize;
+                if (!canPurchase && shop.BenchUnitCount >= ShopSystem.MaxBenchSize)
                 {
                     ImGui.PushStyleColor(ImGuiCol.Button, new System.Numerics.Vector4(0.5f, 0.5f, 0.5f, 1f)); // Gray out button
                     ImGui.Button($"Bench Full##{i}");
@@ -73,29 +73,32 @@ public static class ShopUI
                     }
                     else
                     {
-                        // PvE - no sync needed
                         shop.Purchase(i, progression);
+                        gameManager?.TryCombineUnits();
                     }
                 }
             }
             ImGui.EndGroup();
         }
         ImGui.Separator();
-        ImGui.Text($"Bench ({shop.Bench.Count}/{ShopSystem.MaxBenchSize}): { (canPlaceAndSell ? "drag to board to place (or swap). Drag to sell zone or use Sell in Creature Info." : "place/remove/sell only in shop phase.") }");
-        if (shop.Bench.Count >= ShopSystem.MaxBenchSize)
+        ImGui.Text($"Bench ({shop.BenchUnitCount}/{ShopSystem.MaxBenchSize}): { (canPlaceAndSell ? "drag to board to place (or swap). Drag to sell zone or use Sell in Creature Info." : "place/remove/sell only in shop phase.") }");
+        if (shop.BenchUnitCount >= ShopSystem.MaxBenchSize)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, new System.Numerics.Vector4(1f, 0.5f, 0f, 1f));
             ImGui.Text("⚠ Bench is full! Sell or place units to make room.");
             ImGui.PopStyleColor();
         }
-        foreach (var creature in shop.Bench)
+        for (int i = 0; i < ShopSystem.MaxBenchSize; i++)
         {
-            ImGui.PushID(creature.Id);
-            if (ImGui.Button(creature.Name, new System.Numerics.Vector2(120, 0)))
+            var slot = shop.GetBenchSlot(i);
+            if (slot == null) continue;
+            string label = $"{slot.Name} {slot.StarLevel}★";
+            ImGui.PushID($"bench_{i}_{slot.CreatureId}");
+            if (ImGui.Button(label, new System.Numerics.Vector2(120, 0)))
             { }
             if (canPlaceAndSell && ImGui.BeginDragDropSource(ImGuiDragDropFlags.SourceAllowNullID))
             {
-                var bytes = Encoding.UTF8.GetBytes(creature.Id);
+                var bytes = Encoding.UTF8.GetBytes(i.ToString());
                 var h = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                 try { ImGui.SetDragDropPayload(BenchPayloadType, h.AddrOfPinnedObject(), (uint)bytes.Length); }
                 finally { h.Free(); }
@@ -105,7 +108,7 @@ public static class ShopUI
             ImGui.PopID();
             ImGui.SameLine();
         }
-        if (shop.Bench.Count == 0)
+        if (shop.BenchUnitCount == 0)
             ImGui.Text("(bench empty — buy from slots above)");
         ImGui.Spacing();
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new System.Numerics.Vector4(0.4f, 0.2f, 0.2f, 0.6f));
@@ -120,13 +123,8 @@ public static class ShopUI
             {
                 var buf = new byte[size];
                 Marshal.Copy(payload.Data, buf, 0, size);
-                string creatureId = Encoding.UTF8.GetString(buf);
-                int idx = -1;
-                for (int i = 0; i < shop.Bench.Count; i++)
-                {
-                    if (shop.Bench[i].Id == creatureId) { idx = i; break; }
-                }
-                if (idx >= 0)
+                string indexStr = Encoding.UTF8.GetString(buf);
+                if (int.TryParse(indexStr, out int idx) && idx >= 0 && idx < ShopSystem.MaxBenchSize && shop.GetBenchSlot(idx) != null)
                     gameManager.SellFromBench(idx);
             }
             ImGui.EndDragDropTarget();

@@ -44,7 +44,7 @@ public static class UnitNameLabels
             
             if (screenPos.HasValue)
             {
-                string name = inst.Data.Name;
+                string name = inst.Data.GetDisplayName(inst.StarLevel);
                 var textSize = ImGui.CalcTextSize(name);
                 var pos = screenPos.Value;
                 pos.X -= textSize.X * 0.5f; // Center text horizontally
@@ -69,18 +69,20 @@ public static class UnitNameLabels
     /// <summary>Draw name labels above bench units on the stand.</summary>
     public static void DrawBench(ShopSystem shop, Matrix4 view, Matrix4 projection, int viewportWidth, int viewportHeight, float standZ, float standSlotSpacing)
     {
-        var bench = shop.Bench;
-        float startX = -(bench.Count - 1) * 0.5f * standSlotSpacing;
+        const int benchSize = ShopSystem.MaxBenchSize;
+        float startX = -(benchSize - 1) * 0.5f * standSlotSpacing;
         
-        for (int i = 0; i < bench.Count; i++)
+        for (int i = 0; i < benchSize; i++)
         {
+            var slot = shop.GetBenchSlot(i);
+            if (slot == null) continue;
             float x = startX + i * standSlotSpacing;
-            Vector3 labelPos = new Vector3(x, 1.5f, standZ); // Above bench cube (Y=0.5 + offset)
+            Vector3 labelPos = new Vector3(x, 1.5f, standZ);
             var screenPos = WorldToScreen(labelPos, view, projection, viewportWidth, viewportHeight);
             
             if (screenPos.HasValue)
             {
-                string name = bench[i].Name;
+                string name = $"{slot.Name} {slot.StarLevel}★";
                 var textSize = ImGui.CalcTextSize(name);
                 var pos = screenPos.Value;
                 pos.X -= textSize.X * 0.5f; // Center text horizontally

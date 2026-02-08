@@ -48,7 +48,7 @@ public static class HUDUI
             ImGui.Text("EXP: MAX LEVEL");
         }
         ImGui.Text($"Health: {progression.Health}");
-        ImGui.Text($"Round: {progression.Round}");
+        ImGui.Text($"Round: {progression.Round}  |  Stage {progression.Stage} (R{progression.RoundInStage}) {(progression.IsPvERound ? "PvE" : "PvP")}");
         ImGui.Text($"Phase: {phase}");
         if (progression.WinStreak > 0)
             ImGui.Text($"Win Streak: {progression.WinStreak} (+{progression.StreakGoldBonus()}g)");

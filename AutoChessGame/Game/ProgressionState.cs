@@ -3,6 +3,7 @@ namespace AutoChessGame.Game;
 /// <summary>
 /// Player level, gold, health (life total), win/loss streak for Phase 3.
 /// TFT-style: leveling with EXP, gold with interest/streaks, unit limit based on level.
+/// Stages and rounds: Stage 1 = 3 PvE rounds only; Stage 2+ = 6 PvP rounds then 1 PvE round (repeating).
 /// </summary>
 public class ProgressionState
 {
@@ -12,7 +13,31 @@ public class ProgressionState
     public int Health { get; set; } = 100;
     public int WinStreak { get; set; }
     public int LossStreak { get; set; }
+    /// <summary>Global combat round counter (1-based). Increments after each combat. Used for gold, UI, and deriving stage.</summary>
     public int Round { get; set; }
+
+    /// <summary>Current stage (1-based). Stage 1 = intro PvE only; Stage 2+ = PvP then PvE.</summary>
+    public int Stage { get; private set; } = 1;
+    /// <summary>Round index within the current stage (1-based). Stage 1: 1–3; Stage 2+: 1–7 (6 PvP + 1 PvE).</summary>
+    public int RoundInStage { get; private set; } = 1;
+    /// <summary>True if the current round is PvE (fight mobs, can drop relics); false if PvP (fight opponent).</summary>
+    public bool IsPvERound { get; private set; } = true;
+
+    /// <summary>Update Stage, RoundInStage, and IsPvERound from the current Round. Call whenever Round changes.</summary>
+    public void UpdateStageFromRound()
+    {
+        if (Round <= 3)
+        {
+            Stage = 1;
+            RoundInStage = Round;
+            IsPvERound = true;
+            return;
+        }
+        int offset = Round - 3; // 1-based index into "stage 2+" rounds (1,2,...,7,8,...)
+        Stage = 2 + (offset - 1) / 7;
+        RoundInStage = ((offset - 1) % 7) + 1; // 1..7
+        IsPvERound = (RoundInStage == 7);
+    }
 
     /// <summary>Maximum units that can be placed on board (equals player level, max 10).</summary>
     public int MaxUnitsOnBoard => Math.Min(PlayerLevel, 10);

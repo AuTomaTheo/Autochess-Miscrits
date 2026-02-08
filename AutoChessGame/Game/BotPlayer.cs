@@ -40,10 +40,10 @@ public class BotPlayer
         // Don't call StartGame() here - it will be called when match starts, on main thread
     }
     
-    /// <summary>Initialize bot's game (call on main thread, not from async).</summary>
-    public void InitializeGame()
+    /// <summary>Initialize bot's game (call on main thread). Pass same sharedPool as human so entire lobby shares one pool (30 per creature).</summary>
+    public void InitializeGame(ISharedPool? sharedPool = null)
     {
-        GameManager.StartGame();
+        GameManager.StartGame(sharedPool);
     }
     
     /// <summary>Update bot decision-making. Call each frame during shop phase.</summary>
@@ -82,7 +82,7 @@ public class BotPlayer
         var shop = GameManager.Shop;
         
         // 30% chance to buy a unit
-        if (_random.NextDouble() < 0.3f && Progression.Gold >= 3 && shop.Bench.Count < ShopSystem.MaxBenchSize)
+        if (_random.NextDouble() < 0.3f && Progression.Gold >= 3 && shop.BenchUnitCount < ShopSystem.MaxBenchSize)
         {
             var slots = shop.Slots.ToList();
             var availableSlots = slots.Where(s => !s.IsEmpty && Progression.Gold >= s.Cost).ToList();
@@ -111,7 +111,7 @@ public class BotPlayer
         var shop = GameManager.Shop;
         
         // Buy units if bench has space
-        if (shop.Bench.Count < ShopSystem.MaxBenchSize && Progression.Gold >= 3)
+        if (shop.BenchUnitCount < ShopSystem.MaxBenchSize && Progression.Gold >= 3)
         {
             var slots = shop.Slots.ToList();
             var affordableSlots = slots.Where(s => !s.IsEmpty && Progression.Gold >= s.Cost).ToList();
@@ -157,31 +157,27 @@ public class BotPlayer
     
     private void PlaceUnitsRandomly()
     {
-        var bench = GameManager.Shop.Bench.ToList();
-        
-        foreach (var creature in bench)
+        for (int i = 0; i < ShopSystem.MaxBenchSize; i++)
         {
             if (GameManager.Creatures.GetAlive(0).Count() >= Progression.MaxUnitsOnBoard)
                 break;
-                
-            // Random valid position
+            var slot = GameManager.Shop.GetBenchSlot(i);
+            if (slot == null) continue;
             int col = _random.Next(BoardSystem.Cols);
             int row = _random.Next(BoardSystem.Rows);
-            
-            // Try to place, if fails try another position
             int attempts = 0;
-            while (!GameManager.PlaceFromBench(creature.Id, col, row) && attempts < 10)
+            while (!GameManager.PlaceFromBench(i, col, row) && attempts < 10)
             {
                 col = _random.Next(BoardSystem.Cols);
                 row = _random.Next(BoardSystem.Rows);
                 attempts++;
             }
-            
             if (attempts < 10)
             {
                 SyncService?.SendAction("place", new Dictionary<string, object>
                 {
-                    ["creature_id"] = creature.Id,
+                    ["creature_id"] = slot.CreatureId,
+                    ["star_level"] = slot.StarLevel,
                     ["col"] = col,
                     ["row"] = row
                 }, _currentRound).Wait();
@@ -191,37 +187,30 @@ public class BotPlayer
     
     private void PlaceUnitsStrategically()
     {
-        var bench = GameManager.Shop.Bench.ToList();
-        var board = GameManager.Board;
-        
-        // Place tanks in frontline (row 3), DPS in backline (row 0-1)
-        foreach (var creature in bench)
+        for (int i = 0; i < ShopSystem.MaxBenchSize; i++)
         {
             if (GameManager.Creatures.GetAlive(0).Count() >= Progression.MaxUnitsOnBoard)
                 break;
-            
-            var creatureData = GameManager.Creatures.GetCreatureById(creature.Id);
+            var slot = GameManager.Shop.GetBenchSlot(i);
+            if (slot == null) continue;
+            var creatureData = GameManager.Creatures.GetCreatureById(slot.CreatureId);
             if (creatureData == null) continue;
-            
-            // Determine if tank (high defense) or DPS (high attack)
             bool isTank = creatureData.Defense > creatureData.Attack;
-            
             int col = _random.Next(BoardSystem.Cols);
-            int row = isTank ? 3 : _random.Next(2); // Frontline = row 3, backline = rows 0-1
-            
+            int row = isTank ? 3 : _random.Next(2);
             int attempts = 0;
-            while (!GameManager.PlaceFromBench(creature.Id, col, row) && attempts < 10)
+            while (!GameManager.PlaceFromBench(i, col, row) && attempts < 10)
             {
                 col = _random.Next(BoardSystem.Cols);
                 row = isTank ? 3 : _random.Next(2);
                 attempts++;
             }
-            
             if (attempts < 10)
             {
                 SyncService?.SendAction("place", new Dictionary<string, object>
                 {
-                    ["creature_id"] = creature.Id,
+                    ["creature_id"] = slot.CreatureId,
+                    ["star_level"] = slot.StarLevel,
                     ["col"] = col,
                     ["row"] = row
                 }, _currentRound).Wait();

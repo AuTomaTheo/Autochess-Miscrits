@@ -59,6 +59,8 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
     private const float MatchStateUpdateInterval = 1.0f; // Update match state every second
     /// <summary>Pairing keys "round:id1:id2" (id1&lt;id2) completed this combat phase; when count reaches 4 we advance to shop.</summary>
     private HashSet<string> _completedPairingsThisRound = new();
+    /// <summary>Player IDs that have finished PvE combat this round; when count equals total players we advance to shop.</summary>
+    private HashSet<string> _completedPvEThisRound = new();
     private int _combatRoundWeAreWaitingFor = -1;
 
     public Time Time => _time;
@@ -133,26 +135,22 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
         {
             _pendingGameInitialization = false;
             
-            // Initialize game manager for PvP (on main thread, synchronized with rendering)
-            _gameManager.StartGame();
-            
-            // Set PvP match sync for GameManager and BotManager
+            // One shared pool for entire lobby (30 copies per creature total)
+            var sharedPool = new SharedPool();
+            _gameManager.StartGame(sharedPool);
+
             if (_matchSyncService != null)
             {
                 _gameManager.SetPvPMatch(_matchSyncService, _currentMatchState);
                 _botManager?.SetMatchState(_currentMatchState);
                 DebugLogger.Log("GameManager configured for PvP match sync");
             }
-            
-            // Initialize bots (on main thread to avoid Scene modification conflicts)
-            // Bots have their own Scenes, but we still initialize them on main thread for safety
+
             if (_botManager != null)
             {
                 foreach (var bot in _botManager.Bots)
-                {
-                    bot.InitializeGame();
-                }
-                DebugLogger.Log($"Initialized {_botManager.Bots.Count} bots on main thread");
+                    bot.InitializeGame(sharedPool);
+                DebugLogger.Log($"Initialized {_botManager.Bots.Count} bots on main thread (shared pool)");
             }
         }
         
@@ -168,6 +166,7 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                 if (_currentMatchState != null)
                 {
                     _completedPairingsThisRound.Clear();
+                    _completedPvEThisRound.Clear();
                     _combatRoundWeAreWaitingFor = _currentMatchState.CurrentRound;
                 }
                 RegisterPairingCompletedCallbacks();
@@ -340,13 +339,6 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                 ImGui.End();
             }
             
-            if (MainMenuUI.WantsPlay)
-            {
-                _isInPvPMatch = false;
-                _isFindingMatch = false;
-                _matchmakingError = null;
-                _gameManager?.StartGame();
-            }
             if (MainMenuUI.WantsFindMatch && !_isFindingMatch && !_isInPvPMatch)
             {
                 _isFindingMatch = true;
@@ -400,12 +392,15 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
             {
                 var buf = new byte[size];
                 Marshal.Copy(payload.Data, buf, 0, size);
-                string creatureId = Encoding.UTF8.GetString(buf);
+                string indexStr = Encoding.UTF8.GetString(buf);
                 var mp = ImGuiNET.ImGui.GetMousePos();
                 var (col, row) = GetTileAtScreenPosition(mp.X, mp.Y, w, h, aspect);
                 if (col >= 0 && row >= 0 && _gameManager != null
-                    && _gameManager.Board.IsValidPlacement(col, row, false))
-                    _gameManager.PlaceFromBench(creatureId, col, row);
+                    && _gameManager.Board.IsValidPlacement(col, row, false)
+                    && int.TryParse(indexStr, out int benchIndex)
+                    && benchIndex >= 0 && benchIndex < ShopSystem.MaxBenchSize
+                    && _gameManager.Shop.GetBenchSlot(benchIndex) != null)
+                    _gameManager.PlaceFromBench(benchIndex, col, row);
             }
             ImGuiNET.ImGui.EndDragDropTarget();
         }
@@ -428,14 +423,19 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
     /// <summary>True if mouse is over the stand (bench) region in world (drop board unit onto bench).</summary>
     private bool IsMouseOverStandRegion(float screenX, float screenY, int vpW, int vpH, float aspect)
     {
+        return GetBenchTileIndexAtScreen(screenX, screenY, vpW, vpH, aspect).HasValue;
+    }
+
+    /// <summary>Bench tile index (0..9) under the given screen position, or null if not over bench.</summary>
+    private int? GetBenchTileIndexAtScreen(float screenX, float screenY, int vpW, int vpH, float aspect)
+    {
+        if (_gameManager == null) return null;
         var (origin, direction) = _camera.GetRayFromScreen(screenX, screenY, vpW, vpH, aspect);
-        if (Math.Abs(direction.Y) < 0.0001f) return false;
+        if (Math.Abs(direction.Y) < 0.0001f) return null;
         float t = -origin.Y / direction.Y;
-        if (t < 0) return false;
+        if (t < 0) return null;
         var hit = origin + t * direction;
-        float standZ = GameManager.StandZ;
-        float standHalfWidth = 11f;
-        return hit.Z >= standZ - 2f && hit.Z <= standZ + 2f && Math.Abs(hit.X) <= standHalfWidth;
+        return _gameManager.GetBenchTileIndexFromWorldPosition(hit.X, hit.Z);
     }
 
     /// <summary>True if mouse is over the sell zone (drop board unit to sell).</summary>
@@ -507,7 +507,7 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                 // Get unit info for logging
                 var selectedUnit = _gameManager.Creatures.Instances.FirstOrDefault(i => i.InstanceId == boardId.Value);
                 string unitInfo = selectedUnit != null 
-                    ? $"{selectedUnit.Data.Name} at ({selectedUnit.Position.X:F2},{selectedUnit.Position.Y:F2},{selectedUnit.Position.Z:F2})"
+                    ? $"{selectedUnit.Data.GetDisplayName(selectedUnit.StarLevel)} at ({selectedUnit.Position.X:F2},{selectedUnit.Position.Y:F2},{selectedUnit.Position.Z:F2})"
                     : $"instanceId={boardId.Value}";
                 
                 DebugLogger.Log($"BOARD UNIT HIT ON PRESS: {unitInfo}");
@@ -559,10 +559,10 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                     // Restore the bench selection that was set on press
                     CreatureInfoUI.SelectedBenchIndex = _lastSelectedBenchIndex;
                     // Also restore the creature ID for the correct index
-                    var bench = _gameManager.Shop.Bench;
-                    if (_lastSelectedBenchIndex.Value < bench.Count)
+                    var slot = _gameManager.Shop.GetBenchSlot(_lastSelectedBenchIndex.Value);
+                    if (slot != null)
                     {
-                        CreatureInfoUI.SelectedBenchCreatureId = bench[_lastSelectedBenchIndex.Value].Id;
+                        CreatureInfoUI.SelectedBenchCreatureId = slot.CreatureId;
                     }
                     _gameManager.Update(0f);
                     
@@ -584,10 +584,10 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                     var expectedUnit = _gameManager.Creatures.Instances.FirstOrDefault(i => i.InstanceId == _lastSelectedBoardUnitId.Value);
                     
                     string currentInfo = currentUnit != null 
-                        ? $"{currentUnit.Data.Name} at ({currentUnit.Position.X:F2},{currentUnit.Position.Y:F2},{currentUnit.Position.Z:F2})"
+                        ? $"{currentUnit.Data.GetDisplayName(currentUnit.StarLevel)} at ({currentUnit.Position.X:F2},{currentUnit.Position.Y:F2},{currentUnit.Position.Z:F2})"
                         : "null";
                     string expectedInfo = expectedUnit != null 
-                        ? $"{expectedUnit.Data.Name} at ({expectedUnit.Position.X:F2},{expectedUnit.Position.Y:F2},{expectedUnit.Position.Z:F2})"
+                        ? $"{expectedUnit.Data.GetDisplayName(expectedUnit.StarLevel)} at ({expectedUnit.Position.X:F2},{expectedUnit.Position.Y:F2},{expectedUnit.Position.Z:F2})"
                         : "null";
                     
                     DebugLogger.Log($"WARNING: Selection changed on release!");
@@ -612,10 +612,14 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                 float dist = (new Vector2(mouseX, mouseY) - _dragStartMouse).Length;
                 var (col, row) = GetTileAtScreenPosition(mouseX, mouseY, vpW, vpH, aspect);
                 DebugLogger.Log($"=== MOUSE RELEASE === dragDist={dist:F1}, tile=({col}, {row}), creatureId={_dragFromStandCreatureId}");
-                if (dist > 5f && col >= 0 && row >= 0 && _gameManager.Board.IsValidPlacement(col, row, true))
+                if (dist > 5f && col >= 0 && row >= 0 && _gameManager.Board.IsValidPlacement(col, row, true) && _lastSelectedBenchIndex.HasValue)
                 {
-                    DebugLogger.Log($"PLACING: {_dragFromStandCreatureId} at ({col}, {row})");
-                    _gameManager.PlaceFromBench(_dragFromStandCreatureId, col, row);
+                    int benchIndex = _lastSelectedBenchIndex.Value;
+                    if (benchIndex >= 0 && benchIndex < ShopSystem.MaxBenchSize && _gameManager.Shop.GetBenchSlot(benchIndex) != null)
+                    {
+                        DebugLogger.Log($"PLACING: bench[{benchIndex}] at ({col}, {row})");
+                        _gameManager.PlaceFromBench(benchIndex, col, row);
+                    }
                 }
                 else
                 {
@@ -626,10 +630,10 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                     {
                         DebugLogger.Log($"  Restoring bench selection to stored index {_lastSelectedBenchIndex}");
                         CreatureInfoUI.SelectedBenchIndex = _lastSelectedBenchIndex;
-                        var bench = _gameManager.Shop.Bench;
-                        if (_lastSelectedBenchIndex.Value < bench.Count)
+                        var slot = _gameManager.Shop.GetBenchSlot(_lastSelectedBenchIndex.Value);
+                        if (slot != null)
                         {
-                            CreatureInfoUI.SelectedBenchCreatureId = bench[_lastSelectedBenchIndex.Value].Id;
+                            CreatureInfoUI.SelectedBenchCreatureId = slot.CreatureId;
                         }
                     }
                     else
@@ -652,18 +656,18 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                     if (col >= 0 && row >= 0 && _gameManager.Board.IsInBounds(col, row))
                     {
                         if (col != unit.BoardCol || row != unit.BoardRow)
-                        {
                             _gameManager.MoveBoardUnit(_dragFromBoardInstanceId.Value, col, row);
-                        }
-                    }
-                    else if (IsMouseOverStandRegion(mouseX, mouseY, vpW, vpH, aspect))
-                    {
-                        _gameManager.RemoveFromBoardToBench(_dragFromBoardInstanceId.Value);
                     }
                     else if (IsMouseOverSellZone(mouseX, mouseY))
                     {
                         _gameManager.SellFromBoard(_dragFromBoardInstanceId.Value);
                         CreatureInfoUI.SelectedInstanceId = null;
+                    }
+                    else
+                    {
+                        var benchTile = GetBenchTileIndexAtScreen(mouseX, mouseY, vpW, vpH, aspect);
+                        if (benchTile.HasValue)
+                            _gameManager.RemoveFromBoardToBench(_dragFromBoardInstanceId.Value, benchTile);
                     }
                 }
                 _dragFromBoardInstanceId = null;
@@ -756,44 +760,32 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
         // This ensures we always pick the bench unit closest to the click point, regardless of iteration order
         List<(int index, string creatureId, float t, float screenDist)> hits = new List<(int, string, float, float)>();
 
-        var bench = _gameManager!.Shop.Bench;
-        if (bench.Count == 0)
-        {
-            DebugLogger.Log("  Bench is empty");
-            return null;
-        }
-        
         DebugLogger.Log($"  Picking: screen=({screenX:F1},{screenY:F1}), rayOrigin=({origin.X:F2},{origin.Y:F2},{origin.Z:F2}), rayDir=({direction.X:F3},{direction.Y:F3},{direction.Z:F3})");
-        DebugLogger.Log($"  Checking {bench.Count} bench cubes:");
+        DebugLogger.Log($"  Checking 10 bench tiles:");
         
-        for (int i = 0; i < bench.Count; i++)
+        for (int i = 0; i < ShopSystem.MaxBenchSize; i++)
         {
+            var slot = _gameManager.Shop.GetBenchSlot(i);
             var sceneObj = _gameManager.GetStandSceneObject(i);
             if (sceneObj == null)
             {
-                DebugLogger.Log($"    [{i}] {bench[i].Id}: SceneObject is null, skipping");
+                DebugLogger.Log($"    [{i}] (empty): SceneObject is null, skipping");
                 continue;
             }
-            
+            string cid = slot?.CreatureId ?? "empty";
             // Use actual rendered position and scale (these match what's displayed)
             Vector3 center = sceneObj.Position;
             Vector3 scale = sceneObj.Scale;
             
-            // Calculate half-extents: cube extends half the scale in each direction
             Vector3 halfExtents = new Vector3(scale.X * 0.5f, scale.Y * 0.5f, scale.Z * 0.5f);
-            
-            // Log AABB bounds for debugging
             Vector3 min = center - halfExtents;
             Vector3 max = center + halfExtents;
-            DebugLogger.Log($"    [{i}] {bench[i].Id}: center=({center.X:F2},{center.Y:F2},{center.Z:F2}), scale=({scale.X:F2}), AABB=[({min.X:F2},{min.Y:F2},{min.Z:F2}) to ({max.X:F2},{max.Y:F2},{max.Z:F2})]");
+            DebugLogger.Log($"    [{i}] {cid}: center=({center.X:F2},{center.Y:F2},{center.Z:F2}), scale=({scale.X:F2}), AABB=[({min.X:F2},{min.Y:F2},{min.Z:F2}) to ({max.X:F2},{max.Y:F2},{max.Z:F2})]");
             
-            // Test ray-AABB intersection (both ray and AABB are in world space)
             float? t = RayAABBIntersection(origin, direction, center, halfExtents);
             
             if (t.HasValue && t.Value >= 0)
             {
-                // Project bench cube center to screen space and calculate 2D distance from click point
-                // This is the most accurate way to determine which bench unit is closest to where user clicked
                 var screenPos = UnitNameLabels.WorldToScreen(center, view, proj, vpW, vpH);
                 float screenDist = float.MaxValue;
                 if (screenPos.HasValue)
@@ -802,14 +794,12 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                     float dy = screenPos.Value.Y - screenY;
                     screenDist = MathF.Sqrt(dx * dx + dy * dy);
                 }
-                
-                // Store this hit for later selection
-                hits.Add((i, bench[i].Id, t.Value, screenDist));
-                DebugLogger.Log($"    [{i}] {bench[i].Id}: HIT! center=({center.X:F2},{center.Y:F2},{center.Z:F2}), scale=({scale.X:F2}), t={t.Value:F2}, screenDist={screenDist:F1}");
+                hits.Add((i, cid, t.Value, screenDist));
+                DebugLogger.Log($"    [{i}] {cid}: HIT! center=({center.X:F2},{center.Y:F2},{center.Z:F2}), scale=({scale.X:F2}), t={t.Value:F2}, screenDist={screenDist:F1}");
             }
             else
             {
-                DebugLogger.Log($"    [{i}] {bench[i].Id}: NO HIT (t={t?.ToString() ?? "null"})");
+                DebugLogger.Log($"    [{i}] {cid}: NO HIT (t={t?.ToString() ?? "null"})");
             }
         }
         
@@ -871,7 +861,7 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
         for (int i = 0; i < allUnits.Count; i++)
         {
             var inst = allUnits[i];
-            DebugLogger.Log($"  Unit[{i}] {inst.Data.Name} (instanceId={inst.InstanceId}) at pos=({inst.Position.X:F2},{inst.Position.Y:F2},{inst.Position.Z:F2})");
+            DebugLogger.Log($"  Unit[{i}] {inst.Data.GetDisplayName(inst.StarLevel)} (instanceId={inst.InstanceId}) at pos=({inst.Position.X:F2},{inst.Position.Y:F2},{inst.Position.Z:F2})");
         }
         
         // Collect all hits first, then select the best one based on screen distance
@@ -916,11 +906,11 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
                 // Store this hit for later selection
                 hits.Add((inst, t.Value, screenDist));
                 
-                DebugLogger.Log($"  Unit[{unitCount}] {inst.Data.Name} (id={inst.InstanceId}): HIT! pos=({unitPosition.X:F2},{unitPosition.Y:F2},{unitPosition.Z:F2}), t={t.Value:F2}, screenDist={screenDist:F1}");
+                DebugLogger.Log($"  Unit[{unitCount}] {inst.Data.GetDisplayName(inst.StarLevel)} (id={inst.InstanceId}): HIT! pos=({unitPosition.X:F2},{unitPosition.Y:F2},{unitPosition.Z:F2}), t={t.Value:F2}, screenDist={screenDist:F1}");
             }
             else
             {
-                DebugLogger.Log($"  Unit[{unitCount}] {inst.Data.Name} (id={inst.InstanceId}): NO HIT (t={t?.ToString() ?? "null"})");
+                DebugLogger.Log($"  Unit[{unitCount}] {inst.Data.GetDisplayName(inst.StarLevel)} (id={inst.InstanceId}): NO HIT (t={t?.ToString() ?? "null"})");
             }
         }
         
@@ -942,14 +932,14 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
             bestT = bestHit.t;
             bestScreenDist = bestHit.screenDist;
             
-            DebugLogger.Log($"=== SELECTION RESULT === Selected: {bestHit.inst.Data.Name} (instanceId={bestHit.inst.InstanceId}) at pos=({bestHit.inst.Position.X:F2},{bestHit.inst.Position.Y:F2},{bestHit.inst.Position.Z:F2}), screenDist={bestHit.screenDist:F1}, t={bestHit.t:F2}");
+            DebugLogger.Log($"=== SELECTION RESULT === Selected: {bestHit.inst.Data.GetDisplayName(bestHit.inst.StarLevel)} (instanceId={bestHit.inst.InstanceId}) at pos=({bestHit.inst.Position.X:F2},{bestHit.inst.Position.Y:F2},{bestHit.inst.Position.Z:F2}), screenDist={bestHit.screenDist:F1}, t={bestHit.t:F2}");
             if (hits.Count > 1)
             {
                 DebugLogger.Log($"  Other hits (not selected):");
                 for (int i = 1; i < hits.Count; i++)
                 {
                     var other = hits[i];
-                    DebugLogger.Log($"    [{i}] {other.inst.Data.Name} (instanceId={other.inst.InstanceId}) at pos=({other.inst.Position.X:F2},{other.inst.Position.Y:F2},{other.inst.Position.Z:F2}), screenDist={other.screenDist:F1}, t={other.t:F2}");
+                    DebugLogger.Log($"    [{i}] {other.inst.Data.GetDisplayName(other.inst.StarLevel)} (instanceId={other.inst.InstanceId}) at pos=({other.inst.Position.X:F2},{other.inst.Position.Y:F2},{other.inst.Position.Z:F2}), screenDist={other.screenDist:F1}, t={other.t:F2}");
                 }
             }
         }
@@ -958,7 +948,7 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
         {
             var selectedInst = allUnits.FirstOrDefault(i => i.InstanceId == best.Value);
             string selectedInfo = selectedInst != null 
-                ? $"{selectedInst.Data.Name} (instanceId={best.Value}) at pos=({selectedInst.Position.X:F2},{selectedInst.Position.Y:F2},{selectedInst.Position.Z:F2})"
+                ? $"{selectedInst.Data.GetDisplayName(selectedInst.StarLevel)} (instanceId={best.Value}) at pos=({selectedInst.Position.X:F2},{selectedInst.Position.Y:F2},{selectedInst.Position.Z:F2})"
                 : $"instanceId={best.Value}";
             DebugLogger.Log($"=== GetCreatureAtScreenPosition RESULT === SELECTED: {selectedInfo}");
         }
@@ -1097,30 +1087,36 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
     {
         if (_botManager == null || _currentMatchId == null || _currentMatchState == null) return;
         List<MatchPairing>? pairings = null;
+        int round = _currentMatchState.CurrentRound;
+        bool isPvERound = round <= 3 || (round > 3 && (round - 3) % 7 == 0);
         try
         {
-            // Create pairings FIRST so we always have them for bots (even if save or refetch fails)
-            if (_matchmakingService != null)
+            // Rounds 1–3 (and stage PvE rounds): no PvP pairings; everyone fights PvE mobs
+            if (!isPvERound && _matchmakingService != null)
             {
-                var (pairingsOk, created) = await _matchmakingService.CreateCombatPairings(_currentMatchId, _currentMatchState.CurrentRound);
+                var (pairingsOk, created) = await _matchmakingService.CreateCombatPairings(_currentMatchId, round);
                 if (pairingsOk && created.Count > 0)
                 {
                     pairings = created;
                     _pairingsForCombat = pairings;
-                    DebugLogger.Log($"Created {pairings.Count} pairings for round {_currentMatchState.CurrentRound}");
+                    DebugLogger.Log($"Created {pairings.Count} pairings for round {round}");
                 }
                 else if (pairings == null || pairings.Count == 0)
                 {
-                    // Fallback: build pairings from current match state and persist so bot results can be saved
                     var built = BuildPairingsFromMatchState(_currentMatchState);
                     if (built.Count > 0)
                     {
-                        await _matchmakingService.InsertPairings(_currentMatchId, _currentMatchState.CurrentRound, built);
+                        await _matchmakingService.InsertPairings(_currentMatchId, round, built);
                         pairings = built;
                         _pairingsForCombat = pairings;
-                        DebugLogger.Log($"Fallback: built and inserted {pairings.Count} pairings for round {_currentMatchState.CurrentRound}");
+                        DebugLogger.Log($"Fallback: built and inserted {pairings.Count} pairings for round {round}");
                     }
                 }
+            }
+            else if (isPvERound)
+            {
+                _pairingsForCombat = null;
+                DebugLogger.Log($"PvE round {round}: no pairings, human and bots fight mobs only");
             }
             await _botManager.SaveAllBotStatesAsync(_currentMatchId, _currentMatchState.CurrentRound);
             if (_matchmakingService != null)
@@ -1156,6 +1152,8 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
         return $"{round}:{p1}:{p2}";
     }
 
+    private static bool IsRoundPvE(int round) => round <= 3 || (round > 3 && (round - 3) % 7 == 0);
+
     private void RegisterPairingCompletedCallbacks()
     {
         if (_gameManager == null || _botManager == null) return;
@@ -1167,22 +1165,41 @@ public class GameWindow : OpenTK.Windowing.Desktop.GameWindow
         {
             _completedPairingsThisRound.Add(PairingKey(round, p1, p2));
         };
+        _gameManager.OnPvECombatCompleted = (round, playerId) =>
+        {
+            if (round == _combatRoundWeAreWaitingFor) _completedPvEThisRound.Add(playerId);
+        };
+        _botManager.OnPvECombatCompleted = (round, playerId) =>
+        {
+            if (round == _combatRoundWeAreWaitingFor) _completedPvEThisRound.Add(playerId);
+        };
     }
 
     private void CheckAllCombatsDoneAndAdvance()
     {
         if (_combatRoundWeAreWaitingFor < 0 || _gameManager == null || !_gameManager.IsPvPMatch) return;
-        if (_completedPairingsThisRound.Count < 4) return;
+        int round = _combatRoundWeAreWaitingFor;
+        bool isPvERound = IsRoundPvE(round);
+        if (isPvERound)
+        {
+            int playerCount = _currentMatchState?.Players?.Count ?? 8;
+            if (_completedPvEThisRound.Count < playerCount) return;
+        }
+        else
+        {
+            if (_completedPairingsThisRound.Count < 4) return;
+        }
         _gameManager.TransitionToShopAfterAllCombatsDone();
         _lastGamePhase = GamePhase.Shop; // So we don't trigger justReturnedToShop again and double-advance
         _combatRoundWeAreWaitingFor = -1;
         _completedPairingsThisRound.Clear();
+        _completedPvEThisRound.Clear();
         if (_matchmakingService != null && _currentMatchId != null && _currentPlayerId != null)
         {
             _ = AdvanceRoundAndRefreshMatchStateAsync();
             _lastMatchStateUpdate = DateTime.Now;
         }
-        DebugLogger.Log("All 4 pairings done - advancing to shop");
+        DebugLogger.Log(isPvERound ? "All PvE combats done - advancing to shop" : "All 4 pairings done - advancing to shop");
     }
 
     private async Task UpdateMatchState()

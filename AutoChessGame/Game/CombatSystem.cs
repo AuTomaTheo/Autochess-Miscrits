@@ -108,6 +108,7 @@ public class CombatSystem
     private void ApplyAttack(CreatureInstance attacker, CreatureInstance target)
     {
         int damage = ComputeDamage(attacker.EffectiveAttack, target.EffectiveDefense);
+        damage = Math.Max(1, (int)(damage * attacker.DamageMultiplier));
         target.CurrentHp = Math.Max(0, target.CurrentHp - damage);
     }
 
@@ -122,7 +123,7 @@ public class CombatSystem
     {
         if (ability.Type == AbilityType.Damage || ability.Type == AbilityType.AOE)
         {
-            int damage = (int)ability.Value;
+            int damage = Math.Max(1, (int)(ability.Value * caster.DamageMultiplier));
             if (ability.Radius > 0)
             {
                 foreach (var e in enemies)

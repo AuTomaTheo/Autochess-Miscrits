@@ -25,6 +25,9 @@ public static class PvPGameManagerExtensions
         // Purchase locally
         if (!shop.Purchase(slotIndex, progression))
             return false;
+
+        // Combine 3× same star into next star (shop phase only)
+        gameManager.TryCombineUnits();
         
         // Sync to Supabase if in PvP match
         if (gameManager.IsPvPMatch)
@@ -58,8 +61,8 @@ public static class PvPGameManagerExtensions
         
         if (progression.Gold < ShopSystem.RefreshCost) return;
         
-        // Refresh locally
-        shop.Refresh(progression);
+        // Refresh locally (exclude 3★ from shop)
+        shop.Refresh(progression, gameManager.GetCreatureIdsAt3Star());
         
         // Sync to Supabase if in PvP match
         if (gameManager.IsPvPMatch)
